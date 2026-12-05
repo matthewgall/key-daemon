@@ -18,6 +18,18 @@ validate: true
 # types (ssh-rsa, ssh-ed25519, ecdsa-sha2-*).
 allowed_key_types: []
 
+# What to do with authorized_keys entries whose algorithm this daemon does not
+# recognise (for example a future post-quantum key type).
+#   reject - drop them (default, matches historical behaviour)
+#   accept - preserve them verbatim, including any option prefix
+#
+# Set this to accept before distributing keys using an algorithm older key-daemon
+# builds do not know about; otherwise they are silently omitted from the managed
+# section and you may lose access once sshd starts offering the new type.
+# Note: keys accepted this way cannot be measured, so key_strength limits do not
+# apply to them (they are reported in the logs instead).
+unknown_key_types: reject
+
 # Reject keys below a minimum size. Disabled by default (both limits zero).
 # Sizes are bits of public-key material: the RSA modulus length, and the curve
 # field size for elliptic-curve keys. Ed25519 and NIST P-256 both measure 256

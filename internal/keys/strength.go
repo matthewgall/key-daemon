@@ -4,6 +4,8 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
 	"fmt"
 
 	"golang.org/x/crypto/ssh"
@@ -105,39 +107,55 @@ func (l StrengthLimits) requiredBits(k Key) int {
 }
 
 // FilterWeak returns the keys that satisfy the strength limits, along with
-// human-readable reasons for each rejection. Keys whose size cannot be
-// determined are rejected: undecodable material is not a usable authorized_keys
-// entry regardless of strength.
-func FilterWeak(in []Key, l StrengthLimits) (kept []Key, rejected []string) {
+// human-readable reasons for each rejection and labels for keys that were kept
+// but could not be measured.
+//
+// A key whose algorithm this daemon does not know has no measurable size. Such
+// keys are kept rather than dropped, otherwise `unknown_key_types: accept`
+// would be defeated whenever a strength floor is configured. Malformed blobs
+// are still rejected: they fail the structural check during parsing, long
+// before reaching here.
+func FilterWeak(in []Key, l StrengthLimits) (kept []Key, rejected []string, unchecked []string) {
 	if !l.Active() {
-		return in, nil
+		return in, nil, nil
 	}
 
 	kept = make([]Key, 0, len(in))
 	for _, k := range in {
-		label := shortFingerprint(k)
-
 		bits, err := KeyBits(k)
 		if err != nil {
-			rejected = append(rejected, fmt.Sprintf("%s: %v", label, err))
+			if !IsValidKeyType(k.Type) {
+				unchecked = append(unchecked, k.Type)
+				kept = append(kept, k)
+				continue
+			}
+			// A known algorithm that will not decode is unusable material.
+			rejected = append(rejected, fmt.Sprintf("%s: %v", shortFingerprint(k), err))
 			continue
 		}
 
 		if min := l.requiredBits(k); min > 0 && bits < min {
-			rejected = append(rejected, fmt.Sprintf("%s is %d bits, minimum is %d", label, bits, min))
+			rejected = append(rejected, fmt.Sprintf("%s is %d bits, minimum is %d", shortFingerprint(k), bits, min))
 			continue
 		}
 
 		kept = append(kept, k)
 	}
-	return kept, rejected
+	return kept, rejected, unchecked
 }
 
 // shortFingerprint labels a key for log output without echoing full material.
 func shortFingerprint(k Key) string {
 	pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(k.Canonical))
 	if err != nil {
-		return k.Type + " <unparseable>"
+		return fmt.Sprintf("%s %s", k.Type, localFingerprint(k))
 	}
 	return fmt.Sprintf("%s %s", k.Type, ssh.FingerprintSHA256(pub))
+}
+
+// localFingerprint hashes the canonical form so unrecognised algorithms still
+// get a stable, non-revealing identifier in logs.
+func localFingerprint(k Key) string {
+	sum := sha256.Sum256([]byte(k.Canonical))
+	return "SHA256:" + base64.StdEncoding.EncodeToString(sum[:])
 }

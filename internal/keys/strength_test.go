@@ -1,16 +1,37 @@
 package keys
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
+	"encoding/base64"
 	"strings"
 	"testing"
 
 	"golang.org/x/crypto/ssh"
 )
+
+// encodeBlob builds a synthetic SSH wire blob for an algorithm name this daemon
+// does not know, so forward-compatibility paths can be tested without waiting
+// for OpenSSH to ship a post-quantum signature key.
+func encodeBlob(algo string, body []byte) string {
+	var b bytes.Buffer
+	writeStr := func(s []byte) {
+		var l [4]byte
+		l[0] = byte(len(s) >> 24)
+		l[1] = byte(len(s) >> 16)
+		l[2] = byte(len(s) >> 8)
+		l[3] = byte(len(s))
+		b.Write(l[:])
+		b.Write(s)
+	}
+	writeStr([]byte(algo))
+	writeStr(body)
+	return base64.StdEncoding.EncodeToString(b.Bytes())
+}
 
 // lineFor converts a crypto public key into an authorized_keys line and then
 // parses it with the package parser so tests exercise the real code path.
@@ -103,8 +124,8 @@ func TestKeyBitsEd25519(t *testing.T) {
 
 func TestFilterWeakInactiveAcceptsAll(t *testing.T) {
 	in := []Key{lineFor(t, genRSA(t, 2048))}
-	kept, rejected := FilterWeak(in, StrengthLimits{})
-	if len(kept) != 1 || len(rejected) != 0 {
+	kept, rejected, unchecked := FilterWeak(in, StrengthLimits{})
+	if len(kept) != 1 || len(rejected) != 0 || len(unchecked) != 0 {
 		t.Fatalf("inactive limits must accept all keys: kept=%d rejected=%v", len(kept), rejected)
 	}
 }
@@ -136,7 +157,7 @@ func TestFilterWeakPostQuantumPolicy(t *testing.T) {
 		lineFor(t, ed),
 	}
 
-	kept, rejected := FilterWeak(in, limits)
+	kept, rejected, _ := FilterWeak(in, limits)
 
 	if len(kept) != 2 {
 		t.Fatalf("expected 2 kept keys (rsa-3072 and p-384), got %d: %v", len(kept), rejected)
@@ -160,12 +181,34 @@ func TestFilterWeakRejectsUnparseableMaterial(t *testing.T) {
 		Canonical: "ssh-rsa AAAAB3Na",
 		Type:      "ssh-rsa",
 	}
-	kept, rejected := FilterWeak([]Key{bad}, StrengthLimits{RSAMinBits: 3072})
+	kept, rejected, unchecked := FilterWeak([]Key{bad}, StrengthLimits{RSAMinBits: 3072})
 	if len(kept) != 0 {
 		t.Errorf("expected unparseable key to be rejected, kept %d", len(kept))
 	}
+	if len(unchecked) != 0 {
+		t.Errorf("a known algorithm that fails to decode must not count as unchecked: %v", unchecked)
+	}
 	if len(rejected) != 1 || !strings.Contains(rejected[0], "decode key material") {
 		t.Errorf("expected decode error reason, got %v", rejected)
+	}
+}
+
+// TestFilterWeakKeepsUnknownAlgorithm guards the interaction between
+// key_strength and unknown_key_types: a strength floor must not silently
+// defeat forward compatibility for algorithms this daemon cannot measure.
+func TestFilterWeakKeepsUnknownAlgorithm(t *testing.T) {
+	material := encodeBlob("ml-dsa-65", bytes.Repeat([]byte{0xAB}, 40))
+	k := Key{Raw: "ml-dsa-65 " + material, Canonical: "ml-dsa-65 " + material, Type: "ml-dsa-65"}
+
+	kept, rejected, unchecked := FilterWeak([]Key{k}, StrengthLimits{RSAMinBits: 3072, ECMinBits: 384})
+	if len(kept) != 1 {
+		t.Fatalf("unknown algorithm should be kept, got kept=%d rejected=%v", len(kept), rejected)
+	}
+	if len(rejected) != 0 {
+		t.Errorf("expected no rejections, got %v", rejected)
+	}
+	if len(unchecked) != 1 || unchecked[0] != "ml-dsa-65" {
+		t.Errorf("expected key reported as unchecked, got %v", unchecked)
 	}
 }
 

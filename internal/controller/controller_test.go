@@ -1,9 +1,11 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"encoding/base64"
 	"errors"
 	"net"
 	"net/http"
@@ -746,5 +748,120 @@ users:
 	}
 	if !mgr.syncCalled {
 		t.Error("weak keys must install when key_strength is not configured")
+	}
+}
+
+// syntheticPQLine builds an authorized_keys line for an algorithm key-daemon has
+// never heard of, standing in for a future post-quantum key type.
+func syntheticPQLine(algo string) string {
+	body := append([]byte{0x00, 0x00, 0x00, byte(len(algo))}, []byte(algo)...)
+	payload := append(body, 0, 0, 0, 4)
+	payload = append(payload, bytes.Repeat([]byte{0x5a}, 4)...)
+	return algo + " " + base64.StdEncoding.EncodeToString(payload)
+}
+
+func TestSyncDropsUnknownKeyTypesByDefault(t *testing.T) {
+	path := writeConfig(t, `
+users:
+  - name: root
+    sources:
+      - url:https://example.com/keys
+`)
+
+	logBuf := &strings.Builder{}
+	log := logger.New(logger.DebugLevel)
+	log.SetOutput(logBuf)
+
+	ctrl := newTestController(t, path, log)
+	ctrl.resolver = resolverFunc(func(name string) (*user.Info, error) {
+		return &user.Info{Name: name, UID: 0, GID: 0, HomeDir: t.TempDir()}, nil
+	})
+	ctrl.provider = &mockProvider{keys: syntheticPQLine("ml-dsa-65")}
+	mgr := &mockManager{}
+	ctrl.manager = mgr
+
+	if err := ctrl.Sync(context.Background()); err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	if !strings.Contains(logBuf.String(), "unrecognised algorithms") {
+		t.Errorf("expected drop warning, got: %s", logBuf.String())
+	}
+	if !strings.Contains(logBuf.String(), "unknown_key_types: accept") {
+		t.Errorf("expected remediation hint in log, got: %s", logBuf.String())
+	}
+}
+
+func TestSyncPreservesUnknownKeyTypesWhenAccepted(t *testing.T) {
+	path := writeConfig(t, `
+unknown_key_types: accept
+users:
+  - name: root
+    sources:
+      - url:https://example.com/keys
+`)
+
+	logBuf := &strings.Builder{}
+	log := logger.New(logger.DebugLevel)
+	log.SetOutput(logBuf)
+
+	ctrl := newTestController(t, path, log)
+	ctrl.resolver = resolverFunc(func(name string) (*user.Info, error) {
+		return &user.Info{Name: name, UID: 0, GID: 0, HomeDir: t.TempDir()}, nil
+	})
+	ctrl.provider = &mockProvider{keys: syntheticPQLine("ml-dsa-65")}
+	mgr := &mockManager{}
+	ctrl.manager = mgr
+
+	if err := ctrl.Sync(context.Background()); err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	if !mgr.syncCalled {
+		t.Error("unknown algorithm keys must be installed when unknown_key_types is accept")
+	}
+	if strings.Contains(logBuf.String(), "unrecognised algorithms") {
+		t.Errorf("should not warn about dropped keys when accepting: %s", logBuf.String())
+	}
+}
+
+// TestSyncUnknownKeysSurviveStrengthFloor covers the interaction that would
+// otherwise make unknown_key_types: accept useless: a configured key_strength
+// floor must not quietly strip algorithms it cannot measure.
+func TestSyncUnknownKeysSurviveStrengthFloor(t *testing.T) {
+	path := writeConfig(t, `
+unknown_key_types: accept
+key_strength:
+  rsa_min_bits: 3072
+  ec_min_bits: 384
+users:
+  - name: root
+    sources:
+      - url:https://example.com/keys
+`)
+
+	logBuf := &strings.Builder{}
+	log := logger.New(logger.DebugLevel)
+	log.SetOutput(logBuf)
+
+	ctrl := newTestController(t, path, log)
+	ctrl.resolver = resolverFunc(func(name string) (*user.Info, error) {
+		return &user.Info{Name: name, UID: 0, GID: 0, HomeDir: t.TempDir()}, nil
+	})
+
+	weakRSA, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctrl.provider = &mockProvider{keys: authLine(t, weakRSA) + "\n" + syntheticPQLine("ml-dsa-65")}
+	mgr := &mockManager{}
+	ctrl.manager = mgr
+
+	if err := ctrl.Sync(context.Background()); err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	if !mgr.syncCalled {
+		t.Fatal("the PQ key alone should still be installed")
+	}
+	if !strings.Contains(logBuf.String(), "could not be measured") {
+		t.Errorf("expected unchecked-key notice, got: %s", logBuf.String())
 	}
 }

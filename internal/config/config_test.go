@@ -768,3 +768,58 @@ users:
 		t.Error("key strength filtering must be opt-in, but it is active by default")
 	}
 }
+
+func TestUnknownKeyTypesValidation(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		wantErr bool
+		accept  bool
+	}{
+		{
+			name:    "omitted defaults to reject",
+			content: "users:\n  - name: root\n    sources:\n      - github:matthewgall\n",
+			wantErr: false,
+			accept:  false,
+		},
+		{
+			name:    "accept is valid",
+			content: "unknown_key_types: accept\nusers:\n  - name: root\n    sources:\n      - github:matthewgall\n",
+			wantErr: false,
+			accept:  true,
+		},
+		{
+			name:    "reject is valid",
+			content: "unknown_key_types: reject\nusers:\n  - name: root\n    sources:\n      - github:matthewgall\n",
+			wantErr: false,
+			accept:  false,
+		},
+		{
+			name:    "bogus value rejected",
+			content: "unknown_key_types: maybe\nusers:\n  - name: root\n    sources:\n      - github:matthewgall\n",
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(tt.content), 0o644); err != nil {
+				t.Fatalf("write config: %v", err)
+			}
+			cfg, err := Load(path)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatal("expected validation error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if got := cfg.AcceptUnknownKeyTypes(); got != tt.accept {
+				t.Errorf("AcceptUnknownKeyTypes = %v, want %v", got, tt.accept)
+			}
+		})
+	}
+}
