@@ -30,6 +30,27 @@ allowed_key_types: []
 # apply to them (they are reported in the logs instead).
 unknown_key_types: reject
 
+# authorized_keys options are allowed in front of a fetched key. A key source
+# that can set an option which grants capability effectively controls the account
+# the key unlocks, so by default only restrictive options are accepted and the
+# whole entry is dropped if it carries anything else.
+#
+# Denied by default: command= (runs a command at login), environment= (injects
+# variables such as LD_PRELOAD), user-rc=, cert-authority, tunnel=, permitopen=,
+# permitlisten=.
+#
+# Allowed by default: from, principals, expiry-time, restrict, no-pty,
+# no-agent-forwarding, no-X11-forwarding, no-port-forwarding, no-user-rc,
+# no-touch-required, reflect-client-origin.
+#
+# Listing any value replaces the built-in set entirely. To keep restrictive
+# options working alongside a deliberate exception, list them all:
+# allowed_key_options:
+#   - from
+#   - restrict
+#   - command     # only if you trust every configured source
+allowed_key_options: []
+
 # Reject keys below a minimum size. Disabled by default (both limits zero).
 # Sizes are bits of public-key material: the RSA modulus length, and the curve
 # field size for elliptic-curve keys. Ed25519 and NIST P-256 both measure 256

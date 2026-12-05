@@ -33,6 +33,10 @@ var (
 	// deciding whether an unrecognised first field is a key type rather than
 	// prose, so it deliberately errs towards the OpenSSH naming convention.
 	algoNameRE = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9._-]*(@[A-Za-z0-9._-]+)?$`)
+
+	// optionNameRE matches an authorized_keys option name such as "from",
+	// "no-pty" or "no-X11-forwarding".
+	optionNameRE = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*$`)
 )
 
 // Key represents a single parsed authorized_keys entry.
@@ -59,6 +63,10 @@ type Options struct {
 	// daemon does not know about yet. It defaults to false, matching the
 	// historical behaviour of dropping unrecognised lines.
 	AllowUnknownTypes bool
+	// KeyOptions constrains the option prefix that may precede a key. The zero
+	// value applies DefaultAllowedOptions, which permits restrictive options and
+	// denies ones that grant capability, such as command=.
+	KeyOptions OptionPolicy
 }
 
 // DefaultOptions returns the strict parsing policy: known algorithms only.
@@ -81,64 +89,47 @@ func ParseLineWithOptions(line string, opts Options) (*Key, error) {
 		return nil, nil
 	}
 
-	fields := strings.Fields(trimmed)
+	fields, err := splitTopFields(trimmed)
+	if err != nil {
+		return nil, err
+	}
 	if len(fields) < 2 {
 		return nil, fmt.Errorf("not enough fields")
 	}
 
-	// The key type may be preceded by options. Scan fields for a valid key type.
-	for i, f := range fields {
-		if !IsValidKeyType(f) {
-			continue
-		}
-		if i+1 >= len(fields) {
-			return nil, fmt.Errorf("key type %q without key material", f)
-		}
-		material := fields[i+1]
-		if !base64RE.MatchString(material) || len(material) < 20 {
-			return nil, fmt.Errorf("invalid key material for %q", f)
-		}
-		return &Key{
-			Raw:       trimmed,
-			Canonical: fmt.Sprintf("%s %s", f, material),
-			Type:      f,
-		}, nil
-	}
-
-	if opts.AllowUnknownTypes {
-		if k := parseUnknownType(fields, trimmed); k != nil {
-			return k, nil
-		}
-	}
-
-	return nil, fmt.Errorf("no valid key type found")
-}
-
-// parseUnknownType recovers an authorized_keys entry whose algorithm is not in
-// the built-in list. It scans fields the same way the known-type path does, so
-// option-prefixed entries are handled too. A candidate is only accepted when
-// the following field is valid base64 whose embedded wire algorithm name equals
-// the candidate field; that structural requirement is what keeps prose, error
-// pages and option keywords from being mistaken for keys.
-func parseUnknownType(fields []string, raw string) *Key {
+	// Locate the algorithm token. Fields before it are an option prefix; fields
+	// after the key material are the comment.
+	idx := -1
 	for i := 0; i+1 < len(fields); i++ {
-		if !algoNameRE.MatchString(fields[i]) {
-			continue
-		}
 		material := fields[i+1]
 		if !base64RE.MatchString(material) || len(material) < 20 {
 			continue
 		}
-		if !wellFormedBlob(material, fields[i]) {
-			continue
+		switch {
+		case IsValidKeyType(fields[i]):
+			idx = i
+		case opts.AllowUnknownTypes && wellFormedBlob(material, fields[i]) && algoNameRE.MatchString(fields[i]):
+			idx = i
 		}
-		return &Key{
-			Raw:       raw,
-			Canonical: fmt.Sprintf("%s %s", fields[i], material),
-			Type:      fields[i],
+		if idx >= 0 {
+			break
 		}
 	}
-	return nil
+	if idx < 0 {
+		return nil, fmt.Errorf("no valid key type found")
+	}
+
+	if err := opts.KeyOptions.CheckOptions(strings.Join(fields[:idx], " ")); err != nil {
+		return nil, err
+	}
+
+	keyType, material := fields[idx], fields[idx+1]
+
+	return &Key{
+		Raw:       trimmed,
+		Canonical: fmt.Sprintf("%s %s", keyType, material),
+		Type:      keyType,
+	}, nil
 }
 
 // wellFormedBlob checks that decoded base64 key material begins with a

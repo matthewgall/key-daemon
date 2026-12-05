@@ -290,6 +290,46 @@ directives and private key blocks are still rejected.
 Unrecognised algorithms cannot be measured, so `key_strength` limits do not
 apply to them; `key-daemon` logs them separately so the gap is visible.
 
+### authorized_keys options
+
+Each `authorized_keys` line may carry an option prefix. Some options *grant*
+capability rather than restrict it, which means anyone who controls a key source
+could otherwise use key-daemon to install more than a key:
+
+```text
+command="id" ssh-rsa AAAAB3...
+```
+
+That line authenticates as the user **and** runs `id` at login. Options such as
+`environment=`, `user-rc=`, `tunnel=`, `permitopen=` and `cert-authority` are
+similar. `sshd -t` will not catch them because they are syntactically valid.
+
+key-daemon therefore validates option prefixes and **drops the entire entry** if
+it contains anything outside the allow-list.
+
+Allowed by default — options that only reduce access:
+`from`, `principals`, `expiry-time`, `restrict`, `no-pty`,
+`no-agent-forwarding`, `no-X11-forwarding`, `no-port-forwarding`, `no-user-rc`,
+`no-touch-required`, `reflect-client-origin`.
+
+Denied by default — options that grant access or execute code:
+`command`, `environment`, `user-rc`, `cert-authority`, `tunnel`, `permitopen`,
+`permitlisten`.
+
+If you need a legitimate `command=` key, for example git-over-SSH, list the
+options explicitly. A non-empty list replaces the defaults entirely:
+
+```yaml
+allowed_key_options:
+  - from
+  - restrict
+  - command
+```
+
+The check understands sshd's quoting rules, so neither a dangerous option hidden
+after a comma (`from="1.2.3.4",command="id"`) nor an algorithm name embedded in
+a quoted value (`command="echo ssh-rsa AAAA" ssh-rsa …`) evades it.
+
 After editing the config, key-daemon automatically reloads it when the file
 changes, or you can reload it manually:
 
