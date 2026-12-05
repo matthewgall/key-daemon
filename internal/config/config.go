@@ -160,6 +160,7 @@ type Config struct {
 	CheckForUpdates     bool                `yaml:"check_for_updates"`
 	UpdateCheckInterval Duration            `yaml:"update_check_interval"`
 	AllowedKeyTypes     []string            `yaml:"allowed_key_types"`
+	UnknownKeyTypes     string              `yaml:"unknown_key_types"`
 	KeyStrength         keys.StrengthLimits `yaml:"key_strength"`
 	Metrics             Metrics             `yaml:"metrics"`
 	RemoteConfig        RemoteConfig        `yaml:"remote_config"`
@@ -272,6 +273,12 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("allowed_key_types contains duplicate %q", kt)
 		}
 		seenKeyTypes[kt] = struct{}{}
+	}
+
+	switch c.UnknownKeyTypes {
+	case "", "reject", "accept":
+	default:
+		return fmt.Errorf("unknown_key_types must be \"reject\" or \"accept\", got %q", c.UnknownKeyTypes)
 	}
 
 	if err := c.KeyStrength.Validate(); err != nil {
@@ -396,4 +403,11 @@ func (c *Config) EffectiveSources(user User) []Source {
 		return user.Sources
 	}
 	return c.DefaultSources
+}
+
+// AcceptUnknownKeyTypes reports whether authorized_keys entries for algorithms
+// outside the built-in list should be preserved instead of dropped. The zero
+// value (empty string) means reject, matching historical behaviour.
+func (c *Config) AcceptUnknownKeyTypes() bool {
+	return strings.EqualFold(c.UnknownKeyTypes, "accept")
 }

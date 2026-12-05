@@ -661,11 +661,24 @@ func (c *Controller) syncUser(ctx context.Context, cfg *config.Config, u config.
 		return 0, nil // fail open
 	}
 
-	parsed, err := keys.Parse(raw)
+	parsed, err := keys.ParseWithOptions(raw, keys.Options{
+		AllowUnknownTypes: cfg.AcceptUnknownKeyTypes(),
+	})
 	if err != nil {
 		c.log.Warn("fetched keys failed sanity checks, retaining existing managed keys",
 			map[string]string{"user": u.Name, "error": err.Error()})
 		return 0, nil // fail open
+	}
+
+	if !cfg.AcceptUnknownKeyTypes() {
+		if dropped := countDroppedUnknown(raw, len(parsed)); dropped > 0 {
+			c.log.Warn("dropped authorized_keys entries with unrecognised algorithms",
+				map[string]string{
+					"user":  u.Name,
+					"count": fmt.Sprintf("%d", dropped),
+					"hint":  "set unknown_key_types: accept to preserve keys from newer SSH algorithms",
+				})
+		}
 	}
 
 	if len(parsed) == 0 {
@@ -690,13 +703,21 @@ func (c *Controller) syncUser(ctx context.Context, cfg *config.Config, u config.
 	}
 
 	if cfg.KeyStrength.Active() {
-		strong, rejected := keys.FilterWeak(filtered, cfg.KeyStrength)
+		strong, rejected, unchecked := keys.FilterWeak(filtered, cfg.KeyStrength)
 		if len(rejected) > 0 {
 			c.log.Warn("rejected keys below configured strength",
 				map[string]string{
 					"user":    u.Name,
 					"count":   fmt.Sprintf("%d", len(rejected)),
 					"details": strings.Join(rejected, "; "),
+				})
+		}
+		if len(unchecked) > 0 {
+			c.log.Warn("kept keys whose size could not be measured",
+				map[string]string{
+					"user":       u.Name,
+					"algorithms": strings.Join(dedupeStrings(unchecked), ","),
+					"reason":     "unrecognised algorithm is not subject to key_strength limits",
 				})
 		}
 		if len(strong) == 0 {
@@ -879,6 +900,38 @@ func (c *Controller) Status() (*SyncStatus, error) {
 // logOut returns the destination used for command output. Tests can override.
 func (c *Controller) logOut() *os.File {
 	return os.Stdout
+}
+
+// countDroppedUnknown reports how many well-formed authorized_keys entries were
+// discarded purely because their algorithm is not recognised. It re-parses with
+// the permissive policy and subtracts, so garbage and HTML never inflate the
+// count and the warning only fires for genuine forward-compatibility losses.
+func countDroppedUnknown(raw string, kept int) int {
+	permissive, err := keys.ParseWithOptions(raw, keys.Options{AllowUnknownTypes: true})
+	if err != nil {
+		return 0
+	}
+	unknown := 0
+	for _, k := range permissive {
+		if !keys.IsValidKeyType(k.Type) {
+			unknown++
+		}
+	}
+	return unknown
+}
+
+// dedupeStrings returns the input with duplicates removed, order preserved.
+func dedupeStrings(in []string) []string {
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if _, ok := seen[s]; ok {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	return out
 }
 
 func (c *Controller) loadConfig(ctx context.Context) (*config.Config, error) {

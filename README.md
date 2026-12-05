@@ -271,6 +271,25 @@ Rejected keys are logged with their fingerprint and size, never the full key.
 If **every** key for a user is rejected, `key-daemon` leaves the existing
 managed section untouched rather than removing all access.
 
+### Unrecognised key algorithms
+
+key-daemon knows the algorithm names that exist today. When OpenSSH ships a new
+one, entries using it are not recognised and are **dropped by default**, which
+could quietly remove access on nodes that adopt the new key type.
+
+```yaml
+unknown_key_types: accept   # default: reject
+```
+
+With `accept`, an unrecognised entry is preserved verbatim. To avoid turning
+this into a text-injection channel, an entry is only accepted when it is shaped
+like a real key: the base64 blob must decode to an SSH wire blob whose embedded
+algorithm name matches the one claimed on the line. Prose, error pages, config
+directives and private key blocks are still rejected.
+
+Unrecognised algorithms cannot be measured, so `key_strength` limits do not
+apply to them; `key-daemon` logs them separately so the gap is visible.
+
 After editing the config, key-daemon automatically reloads it when the file
 changes, or you can reload it manually:
 
