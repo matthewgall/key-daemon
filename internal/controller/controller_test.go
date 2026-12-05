@@ -2,6 +2,8 @@ package controller
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
 	"errors"
 	"net"
 	"net/http"
@@ -18,6 +20,7 @@ import (
 	"github.com/matthewgall/key-daemon/internal/logger"
 	"github.com/matthewgall/key-daemon/internal/sysinfo"
 	"github.com/matthewgall/key-daemon/internal/user"
+	"golang.org/x/crypto/ssh"
 )
 
 func writeConfig(t *testing.T, content string) string {
@@ -623,5 +626,125 @@ users:
 	got := strings.Join(names, ",")
 	if got != want {
 		t.Errorf("got users %q, want %q", got, want)
+	}
+}
+
+func authLine(t *testing.T, priv any) string {
+	t.Helper()
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatalf("new signer: %v", err)
+	}
+	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey())))
+}
+
+func TestSyncRejectsWeakKeys(t *testing.T) {
+	weakRSA, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	strongRSA, err := rsa.GenerateKey(rand.Reader, 3072)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	path := writeConfig(t, `
+key_strength:
+  rsa_min_bits: 3072
+users:
+  - name: root
+    sources:
+      - url:https://example.com/keys
+`)
+
+	logBuf := &strings.Builder{}
+	log := logger.New(logger.DebugLevel)
+	log.SetOutput(logBuf)
+
+	ctrl := newTestController(t, path, log)
+	ctrl.resolver = resolverFunc(func(name string) (*user.Info, error) {
+		return &user.Info{Name: name, UID: 0, GID: 0, HomeDir: t.TempDir()}, nil
+	})
+	ctrl.provider = &mockProvider{keys: authLine(t, weakRSA) + "\n" + authLine(t, strongRSA)}
+	mgr := &mockManager{}
+	ctrl.manager = mgr
+
+	if err := ctrl.Sync(context.Background()); err != nil {
+		t.Fatalf("Sync failed: %v", err)
+	}
+	if !mgr.syncCalled {
+		t.Error("strong key should still install alongside a rejected weak key")
+	}
+
+	if !strings.Contains(logBuf.String(), "rejected keys below configured strength") {
+		t.Errorf("expected strength rejection log, got: %s", logBuf.String())
+	}
+}
+
+func TestSyncAllWeakKeysRetainsExisting(t *testing.T) {
+	weakRSA, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	path := writeConfig(t, `
+key_strength:
+  rsa_min_bits: 3072
+users:
+  - name: root
+    sources:
+      - url:https://example.com/keys
+`)
+
+	logBuf := &strings.Builder{}
+	log := logger.New(logger.DebugLevel)
+	log.SetOutput(logBuf)
+
+	ctrl := newTestController(t, path, log)
+	ctrl.resolver = resolverFunc(func(name string) (*user.Info, error) {
+		return &user.Info{Name: name, UID: 0, GID: 0, HomeDir: t.TempDir()}, nil
+	})
+	ctrl.provider = &mockProvider{keys: authLine(t, weakRSA)}
+	mgr := &mockManager{}
+	ctrl.manager = mgr
+
+	if err := ctrl.Sync(context.Background()); err != nil {
+		t.Fatalf("Sync should fail open, got error: %v", err)
+	}
+	if mgr.syncCalled {
+		t.Error("manager must not be called when every key is rejected")
+	}
+	if !strings.Contains(logBuf.String(), "retaining existing managed keys") {
+		t.Errorf("expected retain-existing log, got: %s", logBuf.String())
+	}
+}
+
+func TestSyncStrengthDisabledByDefault(t *testing.T) {
+	weakRSA, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	path := writeConfig(t, `
+users:
+  - name: root
+    sources:
+      - url:https://example.com/keys
+`)
+
+	log := logger.New(logger.DebugLevel)
+	ctrl := newTestController(t, path, log)
+	ctrl.resolver = resolverFunc(func(name string) (*user.Info, error) {
+		return &user.Info{Name: name, UID: 0, GID: 0, HomeDir: t.TempDir()}, nil
+	})
+	ctrl.provider = &mockProvider{keys: authLine(t, weakRSA)}
+	mgr := &mockManager{}
+	ctrl.manager = mgr
+
+	if err := ctrl.Sync(context.Background()); err != nil {
+		t.Fatalf("Sync failed: %v", err)
+	}
+	if !mgr.syncCalled {
+		t.Error("weak keys must install when key_strength is not configured")
 	}
 }

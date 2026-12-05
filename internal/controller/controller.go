@@ -689,6 +689,24 @@ func (c *Controller) syncUser(ctx context.Context, cfg *config.Config, u config.
 		return 0, nil
 	}
 
+	if cfg.KeyStrength.Active() {
+		strong, rejected := keys.FilterWeak(filtered, cfg.KeyStrength)
+		if len(rejected) > 0 {
+			c.log.Warn("rejected keys below configured strength",
+				map[string]string{
+					"user":    u.Name,
+					"count":   fmt.Sprintf("%d", len(rejected)),
+					"details": strings.Join(rejected, "; "),
+				})
+		}
+		if len(strong) == 0 {
+			c.log.Warn("all keys failed strength checks, retaining existing managed keys",
+				map[string]string{"user": u.Name})
+			return 0, nil
+		}
+		filtered = strong
+	}
+
 	unique := keys.Deduplicate(filtered)
 	managed := keys.Format(unique)
 
