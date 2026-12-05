@@ -663,6 +663,7 @@ func (c *Controller) syncUser(ctx context.Context, cfg *config.Config, u config.
 
 	parsed, err := keys.ParseWithOptions(raw, keys.Options{
 		AllowUnknownTypes: cfg.AcceptUnknownKeyTypes(),
+		KeyOptions:        cfg.KeyOptionPolicy(),
 	})
 	if err != nil {
 		c.log.Warn("fetched keys failed sanity checks, retaining existing managed keys",

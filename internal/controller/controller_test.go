@@ -865,3 +865,73 @@ users:
 		t.Errorf("expected unchecked-key notice, got: %s", logBuf.String())
 	}
 }
+
+// TestSyncBlocksOptionInjection drives the real sync path with a key source that
+// tries to smuggle a login-time command, which is the escalation this guard
+// exists to prevent.
+func TestSyncBlocksOptionInjection(t *testing.T) {
+	const material = "AAAAB3NzaC1yc2EAAAADAQABAAABAQDExampleKeyMaterialHere1234567890abcdefghij"
+
+	cases := []struct {
+		name    string
+		prefix  string
+		wantErr bool
+	}{
+		{"plain command", `command="id" `, true},
+		{"comma hidden command", `from="1.2.3.4",command="id" `, true},
+		{"env injection", `environment="LD_PRELOAD=/tmp/x.so" `, true},
+		{"cert authority", `cert-authority `, true},
+		{"restrictive only", `from="1.2.3.4" `, false},
+		{"no options", ``, false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeConfig(t, `
+users:
+  - name: root
+    sources:
+      - url:https://example.com/keys
+`)
+
+			logBuf := &strings.Builder{}
+			log := logger.New(logger.DebugLevel)
+			log.SetOutput(logBuf)
+
+			ctrl := newTestController(t, path, log)
+			ctrl.resolver = resolverFunc(func(name string) (*user.Info, error) {
+				return &user.Info{Name: name, UID: 0, GID: 0, HomeDir: t.TempDir()}, nil
+			})
+			ctrl.provider = &mockProvider{keys: tc.prefix + "ssh-rsa " + material}
+
+			mgr := &captureManager{}
+			ctrl.manager = mgr
+
+			if err := ctrl.Sync(context.Background()); err != nil {
+				t.Fatalf("Sync should fail open, got %v", err)
+			}
+
+			wrote := strings.Contains(mgr.managed, "command=") ||
+				strings.Contains(mgr.managed, "environment=") ||
+				strings.Contains(mgr.managed, "cert-authority")
+			if tc.wantErr && wrote {
+				t.Errorf("dangerous option reached authorized_keys: %q", mgr.managed)
+			}
+			if !tc.wantErr && !mgr.syncCalled {
+				t.Error("expected the key to be installed")
+			}
+		})
+	}
+}
+
+// captureManager records the managed payload handed to the writer.
+type captureManager struct {
+	mockManager
+	managed string
+}
+
+func (m *captureManager) Sync(u *user.Info, managedKeys string, validate authkeys.ValidateFunc) (bool, error) {
+	m.syncCalled = true
+	m.managed = managedKeys
+	return true, nil
+}

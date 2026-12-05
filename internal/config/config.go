@@ -161,6 +161,7 @@ type Config struct {
 	UpdateCheckInterval Duration            `yaml:"update_check_interval"`
 	AllowedKeyTypes     []string            `yaml:"allowed_key_types"`
 	UnknownKeyTypes     string              `yaml:"unknown_key_types"`
+	AllowedKeyOptions   []string            `yaml:"allowed_key_options"`
 	KeyStrength         keys.StrengthLimits `yaml:"key_strength"`
 	Metrics             Metrics             `yaml:"metrics"`
 	RemoteConfig        RemoteConfig        `yaml:"remote_config"`
@@ -285,6 +286,10 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("key_strength: %w", err)
 	}
 
+	if err := c.keyOptionPolicy().Validate(); err != nil {
+		return fmt.Errorf("allowed_key_options: %w", err)
+	}
+
 	if c.Metrics.Enabled {
 		if c.Metrics.Address == "" {
 			return errors.New("metrics.address is required when metrics.enabled is true")
@@ -404,6 +409,14 @@ func (c *Config) EffectiveSources(user User) []Source {
 	}
 	return c.DefaultSources
 }
+
+// keyOptionPolicy maps the configured option allow-list onto the parser policy.
+func (c *Config) keyOptionPolicy() keys.OptionPolicy {
+	return keys.OptionPolicy{Allowed: c.AllowedKeyOptions}
+}
+
+// KeyOptionPolicy exposes the resolved option policy for the sync path.
+func (c *Config) KeyOptionPolicy() keys.OptionPolicy { return c.keyOptionPolicy() }
 
 // AcceptUnknownKeyTypes reports whether authorized_keys entries for algorithms
 // outside the built-in list should be preserved instead of dropped. The zero

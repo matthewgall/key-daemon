@@ -823,3 +823,50 @@ func TestUnknownKeyTypesValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestAllowedKeyOptionsValidation(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		wantErr string
+		allowed int
+	}{
+		{
+			name:    "omitted uses safe built-in set",
+			content: "users:\n  - name: root\n    sources:\n      - github:matthewgall\n",
+			allowed: 0,
+		},
+		{
+			name:    "valid names accepted",
+			content: "allowed_key_options:\n  - from\n  - command\nusers:\n  - name: root\n    sources:\n      - github:matthewgall\n",
+			allowed: 2,
+		},
+		{
+			name:    "invalid name rejected",
+			content: "allowed_key_options:\n  - \"not a name\"\nusers:\n  - name: root\n    sources:\n      - github:matthewgall\n",
+			wantErr: "not a valid option name",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(tt.content), 0o644); err != nil {
+				t.Fatalf("write config: %v", err)
+			}
+			cfg, err := Load(path)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("got %v, want error containing %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if len(cfg.AllowedKeyOptions) != tt.allowed {
+				t.Errorf("allowed len = %d, want %d", len(cfg.AllowedKeyOptions), tt.allowed)
+			}
+		})
+	}
+}

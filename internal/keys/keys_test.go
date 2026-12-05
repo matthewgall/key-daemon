@@ -34,12 +34,29 @@ func TestParseLineValid(t *testing.T) {
 
 func TestParseLineWithOptions(t *testing.T) {
 	line := `from="10.0.0.0/8",command="uptime" ` + validEd25519
-	key, err := ParseLine(line)
+
+	// command= grants login-time execution, so a key source must not be able to
+	// install it. This is an intentional behaviour change: earlier releases
+	// accepted any option prefix verbatim.
+	if _, err := ParseLine(line); err == nil {
+		t.Fatal("expected command= to be denied by default")
+	}
+
+	// The same line parses when the operator explicitly allows the option.
+	permissive := Options{KeyOptions: OptionPolicy{
+		Allowed: append([]string{"command"}, DefaultAllowedOptions...),
+	}}
+	key, err := ParseLineWithOptions(line, permissive)
 	if err != nil {
-		t.Fatalf("ParseLine error: %v", err)
+		t.Fatalf("ParseLineWithOptions: %v", err)
 	}
 	if key == nil || key.Type != "ssh-ed25519" {
 		t.Errorf("expected ssh-ed25519 with options, got %+v", key)
+	}
+
+	// Restrictive options alone are always fine.
+	if _, err := ParseLine(`from="10.0.0.0/8" ` + validEd25519); err != nil {
+		t.Errorf("from= should be accepted: %v", err)
 	}
 }
 
