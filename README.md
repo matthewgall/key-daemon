@@ -236,6 +236,41 @@ Supported values: `ssh-rsa`, `ssh-ed25519`, `ecdsa-sha2-nistp256`,
 
 When running as root, files are written as root and immediately `chown`ed to the target user. `key-daemon` does not permanently drop privileges, but it only holds root privileges as necessary and applies the target ownership to every produced file.
 
+### Rejecting weak keys
+
+`allowed_key_types` restricts which algorithms are accepted. `key_strength` goes
+further and rejects individual keys that are too small. It is **disabled by
+default** — both limits must be set explicitly.
+
+```yaml
+key_strength:
+  rsa_min_bits: 3072
+  ec_min_bits: 384
+```
+
+Sizes are bits of public-key material: the RSA modulus length, and the curve
+field size for elliptic-curve keys.
+
+| Algorithm | Measured size |
+|---|---|
+| RSA 2048 / 3072 / 4096 | 2048 / 3072 / 4096 |
+| `ecdsa-sha2-nistp256` | 256 |
+| `ecdsa-sha2-nistp384` | 384 |
+| `ecdsa-sha2-nistp521` | 521 |
+| `ssh-ed25519` | 256 |
+| `sk-ecdsa-sha2-nistp256@openssh.com` | 256 |
+| `sk-ssh-ed25519@openssh.com` | 256 |
+
+Note that Ed25519 and NIST P-256 both measure 256 bits and offer roughly 128-bit
+classical security. Setting `ec_min_bits: 384` therefore rejects Ed25519 along
+with P-256. That is the right choice if you are targeting post-quantum
+longevity, but it also means hardware security keys (`sk-*`) are rejected
+until a post-quantum algorithm such as ML-DSA is supported.
+
+Rejected keys are logged with their fingerprint and size, never the full key.
+If **every** key for a user is rejected, `key-daemon` leaves the existing
+managed section untouched rather than removing all access.
+
 After editing the config, key-daemon automatically reloads it when the file
 changes, or you can reload it manually:
 

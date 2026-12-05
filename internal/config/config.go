@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/matthewgall/key-daemon/internal/keys"
 	"github.com/matthewgall/key-daemon/internal/target"
 	"golang.org/x/crypto/ssh"
 	"gopkg.in/yaml.v3"
@@ -147,23 +148,24 @@ type User struct {
 
 // Config is the top-level daemon configuration.
 type Config struct {
-	Interval            Duration     `yaml:"interval"`
-	Markers             Markers      `yaml:"markers"`
-	Backups             Backups      `yaml:"backups"`
-	DefaultSources      []Source     `yaml:"default_sources"`
-	Users               []User       `yaml:"users"`
-	DiscoverUserConfigs bool         `yaml:"discover_user_configs"`
-	AllowedUserSources  []string     `yaml:"allowed_user_sources"`
-	DiscoverSkipShells  []string     `yaml:"discover_skip_shells"`
-	RunValidation       bool         `yaml:"validate"`
-	CheckForUpdates     bool         `yaml:"check_for_updates"`
-	UpdateCheckInterval Duration     `yaml:"update_check_interval"`
-	AllowedKeyTypes     []string     `yaml:"allowed_key_types"`
-	Metrics             Metrics      `yaml:"metrics"`
-	RemoteConfig        RemoteConfig `yaml:"remote_config"`
-	StatusFile          string       `yaml:"status_file"`
-	Jitter              Duration     `yaml:"jitter"`
-	ExternalIPURL       string       `yaml:"external_ip_url"`
+	Interval            Duration            `yaml:"interval"`
+	Markers             Markers             `yaml:"markers"`
+	Backups             Backups             `yaml:"backups"`
+	DefaultSources      []Source            `yaml:"default_sources"`
+	Users               []User              `yaml:"users"`
+	DiscoverUserConfigs bool                `yaml:"discover_user_configs"`
+	AllowedUserSources  []string            `yaml:"allowed_user_sources"`
+	DiscoverSkipShells  []string            `yaml:"discover_skip_shells"`
+	RunValidation       bool                `yaml:"validate"`
+	CheckForUpdates     bool                `yaml:"check_for_updates"`
+	UpdateCheckInterval Duration            `yaml:"update_check_interval"`
+	AllowedKeyTypes     []string            `yaml:"allowed_key_types"`
+	KeyStrength         keys.StrengthLimits `yaml:"key_strength"`
+	Metrics             Metrics             `yaml:"metrics"`
+	RemoteConfig        RemoteConfig        `yaml:"remote_config"`
+	StatusFile          string              `yaml:"status_file"`
+	Jitter              Duration            `yaml:"jitter"`
+	ExternalIPURL       string              `yaml:"external_ip_url"`
 }
 
 // Load reads and validates a YAML configuration from the given path.
@@ -270,6 +272,10 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("allowed_key_types contains duplicate %q", kt)
 		}
 		seenKeyTypes[kt] = struct{}{}
+	}
+
+	if err := c.KeyStrength.Validate(); err != nil {
+		return fmt.Errorf("key_strength: %w", err)
 	}
 
 	if c.Metrics.Enabled {

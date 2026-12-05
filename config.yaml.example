@@ -18,6 +18,19 @@ validate: true
 # types (ssh-rsa, ssh-ed25519, ecdsa-sha2-*).
 allowed_key_types: []
 
+# Reject keys below a minimum size. Disabled by default (both limits zero).
+# Sizes are bits of public-key material: the RSA modulus length, and the curve
+# field size for elliptic-curve keys. Ed25519 and NIST P-256 both measure 256
+# (~128-bit classical security), so ec_min_bits: 384 rejects both.
+#
+# Example post-quantum posture (drops RSA-2048, P-256 and Ed25519):
+# key_strength:
+#   rsa_min_bits: 3072
+#   ec_min_bits: 384
+key_strength:
+  rsa_min_bits: 0
+  ec_min_bits: 0
+
 # Check GitHub Releases periodically and log when a newer version is
 # available. Disabled by default.
 check_for_updates: false

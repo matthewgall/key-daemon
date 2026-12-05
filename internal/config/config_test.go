@@ -702,3 +702,69 @@ users:
 		})
 	}
 }
+
+func TestKeyStrengthValidation(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		wantErr string
+	}{
+		{
+			name: "negative rsa_min_bits",
+			content: `
+key_strength:
+  rsa_min_bits: -1
+users:
+  - name: root
+    sources:
+      - github:matthewgall
+`,
+			wantErr: "must not be negative",
+		},
+		{
+			name: "oversized ec_min_bits",
+			content: `
+key_strength:
+  ec_min_bits: 99999
+users:
+  - name: root
+    sources:
+      - github:matthewgall
+`,
+			wantErr: "ec_min_bits must be at most",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(tt.content), 0o644); err != nil {
+				t.Fatalf("write config: %v", err)
+			}
+			_, err := Load(path)
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("got %v, want error containing %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestKeyStrengthDefaultsDisabled(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	content := `
+users:
+  - name: root
+    sources:
+      - github:matthewgall
+`
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.KeyStrength.Active() {
+		t.Error("key strength filtering must be opt-in, but it is active by default")
+	}
+}
